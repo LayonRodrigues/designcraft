@@ -1548,7 +1548,6 @@ struct TableParagraphInput<'a> {
     paragraph: usize,
     range_start: usize,
     props: &'a designcraft_doc::ParaProps,
-    start: StartParagraph,
     frames: &'a [FrameSpec],
     columns: &'a [Vec<Rect>],
     cursor: &'a mut Cursor,
@@ -1583,7 +1582,6 @@ fn place_table_paragraph(input: TableParagraphInput<'_>) -> TableParagraphResult
         paragraph,
         range_start,
         props,
-        start,
         frames,
         columns,
         cursor,
@@ -1603,11 +1601,8 @@ fn place_table_paragraph(input: TableParagraphInput<'_>) -> TableParagraphResult
         info,
         boxes,
     } = input;
-    if cursor.last_baseline.is_some() {
-        cursor.start(start, columns, frames, doc);
-    } else {
-        cursor.start_at_top(start, frames, doc);
-    }
+    // The paragraph's start options, span and split settings were applied before the table
+    // branch, as for any paragraph: a spanning table closes the band above it.
     let at_top = cursor.last_baseline.is_none();
     let start_at = (cursor.fi, cursor.col);
     if !table::place_table(doc, table, anchor, paragraph, props, frames, columns, cursor, out, notes, opts) {
@@ -1633,7 +1628,31 @@ fn place_table_paragraph(input: TableParagraphInput<'_>) -> TableParagraphResult
     });
     *list_counter = ListCounter::default();
     boxes[paragraph] = None;
-    cursor.pending += props.space_after;
+    // Span space applies where the paragraph spans more than one column; in a one-column frame
+    // a span changes nothing.
+    let spanning = matches!(props.span_columns, SpanColumns::Span(n) if n != 1);
+    let spans_in = spanning && columns.get(cursor.fi).is_some_and(|c| c.len() > 1);
+    cursor.pending += if spans_in { props.space_after.max(props.span_space_after) } else { props.space_after };
+    if spanning
+        && let Some(ft) = out.frames.get(cursor.fi)
+        && let Some(baseline) = cursor.last_baseline
+    {
+        // Every following column begins below the spanning table, including after a table
+        // continued through more than one frame.
+        cursor.band = Band {
+            para: paragraph + 1,
+            line0: ft.lines.len(),
+            above: Some(Above {
+                top: baseline + cursor.last_descent,
+                baseline,
+                descent: cursor.last_descent,
+                reference: cursor.last_reference,
+                aki_below: cursor.aki_below,
+                pending: cursor.pending,
+            }),
+            tail: None,
+        };
+    }
     TableParagraphResult::Placed
 }
 
@@ -3343,108 +3362,6 @@ fn compose_run(
         // A break character that ends the previous paragraph sends this one on, like a start option.
         // Deleted paragraphs in between don't count, nor does a deleted or hidden break.
         let after_break = previous_visible_break(doc, story, &para_ranges, &deleted, pi);
-        if let Some(t) = story.para_table(pi) {
-            let start = after_break.unwrap_or(pp.start_paragraph);
-            let anchor = prange.start + story.text[prange.clone()].find(story::TABLE_ANCHOR).unwrap_or(0);
-            match place_table_paragraph(TableParagraphInput {
-                doc,
-                table: t,
-                anchor,
-                paragraph: pi,
-                range_start: prange.start,
-                props: &pp,
-                start,
-                frames,
-                columns: &cols,
-                cursor: &mut cur,
-                out: &mut out,
-                opts,
-                trial: &mut trial,
-                limits: &mut limits,
-                balance_runs: &mut balance_runs,
-                balance_budget,
-                snaps: &snaps,
-                note_snaps: &note_snaps,
-                notes: &mut notes,
-                list_counter: &mut list_counter,
-                force_col: &mut force_col,
-                line_cap: &mut line_cap,
-                no_hyph: &mut no_hyph,
-                info: &mut info,
-                boxes: &mut boxes,
-            }) {
-                TableParagraphResult::Placed => {
-                    pi += 1;
-                    continue;
-                }
-                TableParagraphResult::Restart(j) => {
-                    pi = j;
-                    continue 'paras;
-                }
-                TableParagraphResult::Overset => break 'paras,
-            }
-        }
-        // Bullets & numbering: generated prefix (shaped as its own glyphs, mapped to the paragraph start).
-        let cur_frame = frames.get(cur.fi.min(frames.len().saturating_sub(1)));
-        let sub = paragraph_substitution(SubstitutionInput {
-            doc,
-            story,
-            range: prange.clone(),
-            props: &pp,
-            frame: cur_frame,
-            opts,
-            var_story,
-            var_cache: &mut var_cache,
-            notes: &mut notes,
-            marks: marks_before.get(pi).copied().unwrap_or_default(),
-        });
-        #[cfg(test)]
-        reuse::SHAPED.with(|n| n.set(n.get() + 1));
-        let shaped = shape_paragraph(ParagraphShapeInput {
-            db,
-            doc,
-            story,
-            opts,
-            range: prange.clone(),
-            props: &mut pp,
-            para_chars: &base_chars,
-            frame: cur_frame,
-            paragraph: pi,
-            subst: &sub,
-            exceptions: &hyph_exceptions,
-            suppressed_hyphens: no_hyph.get(pi).map_or(&[], Vec::as_slice),
-            named_labels: &named_labels,
-            list_counter: &mut list_counter,
-            styles: &mut styles_tab,
-            missing_fonts: &mut missing_fonts,
-            frames,
-            columns: &cols,
-            cursor: &cur,
-        });
-        boxes[pi] = shaped.para_box;
-        let ShapedParagraph {
-            sub_objects,
-            base_leading,
-            above,
-            below,
-            drop_cap,
-            label_aligned,
-            label_tab,
-            list_align,
-            glyphs,
-            bidi_text,
-            hyph_after,
-            base_size,
-            spacing,
-            mark_chars,
-            mark_leading,
-            last_line_mark,
-            para_box: _,
-        } = shaped;
-        let bidi_info = unicode_bidi::BidiInfo::new(
-            &bidi_text,
-            Some(if pp.direction == designcraft_doc::TextDirection::RightToLeft { unicode_bidi::Level::rtl() } else { unicode_bidi::Level::ltr() }),
-        );
         // A paragraph set across the columns moves on to the next frame where others move on to
         // the next column.
         let spanning = matches!(pp.span_columns, SpanColumns::Span(n) if n != 1);
@@ -3567,6 +3484,106 @@ fn compose_run(
         }
         let at_top = cur.last_baseline.is_none();
         let start_at = (cur.fi, cur.col);
+        if let Some(t) = story.para_table(pi) {
+            let anchor = prange.start + story.text[prange.clone()].find(story::TABLE_ANCHOR).unwrap_or(0);
+            match place_table_paragraph(TableParagraphInput {
+                doc,
+                table: t,
+                anchor,
+                paragraph: pi,
+                range_start: prange.start,
+                props: &pp,
+                frames,
+                columns: &cols,
+                cursor: &mut cur,
+                out: &mut out,
+                opts,
+                trial: &mut trial,
+                limits: &mut limits,
+                balance_runs: &mut balance_runs,
+                balance_budget,
+                snaps: &snaps,
+                note_snaps: &note_snaps,
+                notes: &mut notes,
+                list_counter: &mut list_counter,
+                force_col: &mut force_col,
+                line_cap: &mut line_cap,
+                no_hyph: &mut no_hyph,
+                info: &mut info,
+                boxes: &mut boxes,
+            }) {
+                TableParagraphResult::Placed => {
+                    pi += 1;
+                    continue;
+                }
+                TableParagraphResult::Restart(j) => {
+                    pi = j;
+                    continue 'paras;
+                }
+                TableParagraphResult::Overset => break 'paras,
+            }
+        }
+        // Bullets & numbering: generated prefix (shaped as its own glyphs, mapped to the paragraph start).
+        let cur_frame = frames.get(cur.fi.min(frames.len().saturating_sub(1)));
+        let sub = paragraph_substitution(SubstitutionInput {
+            doc,
+            story,
+            range: prange.clone(),
+            props: &pp,
+            frame: cur_frame,
+            opts,
+            var_story,
+            var_cache: &mut var_cache,
+            notes: &mut notes,
+            marks: marks_before.get(pi).copied().unwrap_or_default(),
+        });
+        #[cfg(test)]
+        reuse::SHAPED.with(|n| n.set(n.get() + 1));
+        let shaped = shape_paragraph(ParagraphShapeInput {
+            db,
+            doc,
+            story,
+            opts,
+            range: prange.clone(),
+            props: &mut pp,
+            para_chars: &base_chars,
+            frame: cur_frame,
+            paragraph: pi,
+            subst: &sub,
+            exceptions: &hyph_exceptions,
+            suppressed_hyphens: no_hyph.get(pi).map_or(&[], Vec::as_slice),
+            named_labels: &named_labels,
+            list_counter: &mut list_counter,
+            styles: &mut styles_tab,
+            missing_fonts: &mut missing_fonts,
+            frames,
+            columns: &cols,
+            cursor: &cur,
+        });
+        boxes[pi] = shaped.para_box;
+        let ShapedParagraph {
+            sub_objects,
+            base_leading,
+            above,
+            below,
+            drop_cap,
+            label_aligned,
+            label_tab,
+            list_align,
+            glyphs,
+            bidi_text,
+            hyph_after,
+            base_size,
+            spacing,
+            mark_chars,
+            mark_leading,
+            last_line_mark,
+            para_box: _,
+        } = shaped;
+        let bidi_info = unicode_bidi::BidiInfo::new(
+            &bidi_text,
+            Some(if pp.direction == designcraft_doc::TextDirection::RightToLeft { unicode_bidi::Level::rtl() } else { unicode_bidi::Level::ltr() }),
+        );
         // Rule above / shading track the paragraph's first line.
         let placement = place_paragraph_lines(
             PlacementShared {
