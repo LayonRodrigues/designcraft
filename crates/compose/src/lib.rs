@@ -3367,8 +3367,8 @@ fn compose_run(
         let spanning = matches!(pp.span_columns, SpanColumns::Span(n) if n != 1);
         span_paras[pi] = spanning;
         // Consecutive paragraphs with the same Split Columns settings share a split block; within
-        // it, a paragraph moves on to the next sub-column.
-        let split_cfg = SplitCfg::of(&pp);
+        // it, a paragraph moves on to the next sub-column. A table ends the block, as at its end.
+        let split_cfg = if story.para_table(pi).is_some() { None } else { SplitCfg::of(&pp) };
         split_paras[pi] = split_cfg.is_some();
         grid_paras[pi] = pp.grid_align;
         if cur.split.is_some_and(|s| Some(s.cfg) != split_cfg) {
