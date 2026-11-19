@@ -9,6 +9,9 @@ pub fn raster_resolution(bytes: &[u8]) -> Option<(f64, f64)> {
     if bytes.len() < 8 {
         return None;
     }
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return png_resolution(bytes);
+    }
     if bytes.starts_with(b"BM") {
         return bmp_resolution(bytes);
     }
@@ -16,6 +19,30 @@ pub fn raster_resolution(bytes: &[u8]) -> Option<(f64, f64)> {
         return crate::psd::resolution(bytes);
     }
     craft_image_codecs::resolution_probe::file_resolution(bytes).map(|(x, y)| (f64::from(x), f64::from(y)))
+}
+
+/// The pHYs chunk: pixels-per-unit in x and y plus the unit (1 = meter -> dpi, in f64).
+fn png_resolution(bytes: &[u8]) -> Option<(f64, f64)> {
+    let mut pos = 8;
+    loop {
+        let len = u32::from_be_bytes(bytes.get(pos..pos + 4)?.try_into().ok()?) as usize;
+        let kind = bytes.get(pos + 4..pos + 8)?;
+        if kind == b"pHYs" {
+            let data = bytes.get(pos + 8..pos + 8 + 9)?;
+            let (x, y) = (u32::from_be_bytes(data[0..4].try_into().ok()?), u32::from_be_bytes(data[4..8].try_into().ok()?));
+            if data[8] == 1 && x > 0 && y > 0 {
+                return Some((x as f64 * 0.0254, y as f64 * 0.0254));
+            }
+            return None;
+        }
+        if kind == b"IEND" || kind == b"IDAT" {
+            return None;
+        }
+        pos = pos.checked_add(8)?.checked_add(len)?.checked_add(4)?;
+        if pos >= bytes.len() {
+            return None;
+        }
+    }
 }
 
 /// A parsed density is usable when both axes are finite, positive and below the absurdity cap
