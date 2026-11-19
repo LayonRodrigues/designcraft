@@ -344,32 +344,23 @@ pub fn natural_size(bytes: &[u8]) -> Option<(f64, f64)> {
 /// Unpremultiplied RGBA pixels, rows top to bottom, as a PNG file with no resolution stored.
 /// `None` when `rgba` doesn't hold exactly `width × height` pixels.
 pub fn png_from_rgba(width: u32, height: u32, rgba: Vec<u8>) -> Option<Vec<u8>> {
-    let img = image::RgbaImage::from_raw(width, height, rgba)?;
-    let mut png = Vec::new();
-    image::DynamicImage::ImageRgba8(img).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).ok()?;
-    Some(png)
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let image = craft_image_codecs::Image::from_u8(width, height, craft_image_codecs::ChannelLayout::Rgba, rgba).ok()?;
+    craft_image_codecs::encode(&image, craft_image_codecs::Format::Png, &Default::default()).ok()
 }
 
 /// Pixel dimensions of a raster.
 pub fn pixel_size(bytes: &[u8]) -> Option<(u32, u32)> {
-    if (bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a")) && bytes.len() >= 10 {
-        let w = u16::from_le_bytes([bytes[6], bytes[7]]) as u32;
-        let h = u16::from_le_bytes([bytes[8], bytes[9]]) as u32;
-        return Some((w, h));
-    }
     if is_psd(bytes) {
         let header = craft_psd::header::Header::from_bytes(bytes).ok()?;
         return Some((header.width, header.height));
     }
-    craft_image_codecs::inspect_raster(bytes)
-        .ok()
-        .flatten()
-        .map(|image| (image.width, image.height))
-        .or_else(|| craft_image_codecs::probe_size(bytes).ok())
-        .or_else(|| {
-            let image = craft_image_codecs::decode_with(bytes, &decode_options()).ok()?;
-            Some(image.dimensions())
-        })
+    craft_image_codecs::probe_allocation_size(bytes).ok().or_else(|| {
+        let image = craft_image_codecs::decode_with(bytes, &decode_options()).ok()?;
+        Some(image.dimensions())
+    })
 }
 
 /// The largest decoded raster, in RGBA bytes: 256 Mpx, a 300 ppi scan of an A0 sheet fits.
@@ -472,7 +463,12 @@ pub fn decode_bytes_per_pixel(bytes: &[u8]) -> usize {
     let converted = if direct && !float { out } else { 4 * channels + 4 * out + out };
     // CMYK splits the 8-bit CMYKA copy into ink and alpha planes.
     let split = if cmyk { 5 } else { 0 };
-    let coefficients = jpeg::progressive_coefficient_bytes(bytes);
+    let pixels = u64::from(info.width).saturating_mul(u64::from(info.height));
+    let coefficients = if format == Some(Format::Jpeg) && pixels > 0 {
+        usize::try_from(craft_image_codecs::jpeg_worst_case_coefficients(bytes).div_ceil(pixels)).unwrap_or(usize::MAX)
+    } else {
+        0
+    };
     (stored + converted + split).max(2 * stored).max(coefficients + stored).max(8)
 }
 
