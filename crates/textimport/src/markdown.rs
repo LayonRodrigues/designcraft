@@ -16,5 +16,10 @@ pub fn import(bytes: &[u8]) -> Result<Imported, ImportError> {
     let text = crate::tagged::decode(bytes).replace("\r\n", "\n").replace('\r', "\n");
     let text = crate::drop_story_markers(&text);
     let doc = craft_markdown::import(&text);
-    Ok(docx::import_document(&doc))
+    let pictures = craft_markdown::Dropped::Picture.reported();
+    let mut imported = docx::import_document(&doc, "Markdown file");
+    if pictures {
+        imported.warnings.push("Pictures in the Markdown file came in as their alternative text: place them separately.".into());
+    }
+    Ok(imported)
 }

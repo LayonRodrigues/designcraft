@@ -163,6 +163,38 @@ mod tests {
         assert!(headings.story.paras.len() >= 2, "a CR ends a line: {:?}", headings.story.text);
     }
 
+    /// Markdown footnotes are the story's own footnotes, in tables too, and their definitions leave the text.
+    #[test]
+    fn markdown_footnotes_are_notes() {
+        let md = "One[^1] and two[^b].\n\n| A[^t] | B |\n|---|---|\n| 1 | 2 |\n\n[^1]: First *note*.\n[^b]: Second.\n[^t]: In a cell.\n";
+        let i = import("m.md", md.as_bytes()).unwrap();
+        let notes: Vec<&str> = i.story.notes.iter().map(|n| n.text.text.trim()).collect();
+        assert_eq!(notes, ["First note.", "Second."]);
+        let cell = &i.story.tables.values().next().unwrap().cell(0, 0).unwrap().text;
+        assert_eq!(cell.notes.iter().map(|n| n.text.text.trim()).collect::<Vec<_>>(), ["In a cell."]);
+        assert!(cell.text.starts_with('A') && cell.text.trim_end().ends_with(designcraft_doc::FOOTNOTE_REF), "{:?}", cell.text);
+        assert!(!i.story.text.contains("[^") && !i.story.text.contains("First"), "{:?}", i.story.text);
+        assert!(
+            i.para_styles.iter().any(|s| s.name.eq_ignore_ascii_case("footnote text")),
+            "{:?}",
+            i.para_styles.iter().map(|s| &s.name).collect::<Vec<_>>()
+        );
+        assert!(i.warnings.is_empty(), "{:?}", i.warnings);
+    }
+
+    /// What a Markdown file names but the story doesn't take is reported (#77).
+    #[test]
+    fn markdown_link_addresses_and_pictures_left_out_are_reported() {
+        let warnings = |md: &str| import("m.md", md.as_bytes()).unwrap().warnings;
+        let link = warnings("See [the site](https://example.com).\n");
+        assert!(link.len() == 1 && link[0].contains("Links in the Markdown file"), "{link:?}");
+        assert_eq!(warnings("| [a](https://example.com) |\n|---|\n"), link);
+        assert_eq!(warnings("a[^1]\n\n[^1]: [a](https://example.com)\n"), link);
+        let picture = warnings("![A photo](photo.png)\n");
+        assert!(picture.len() == 1 && picture[0].contains("Pictures in the Markdown file"), "{picture:?}");
+        assert!(warnings("# Plain\n\nText with [brackets].\n").is_empty());
+    }
+
     #[test]
     fn plain_text_utf16() {
         let mut le = vec![0xFF, 0xFE];
